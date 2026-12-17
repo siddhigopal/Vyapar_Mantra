@@ -10,7 +10,7 @@ import { SupermarketIllustration } from '../components/ui/SupermarketIllustratio
 import { Modal } from '../components/ui/Modal';
 
 export function LoginPage() {
-  const { login } = useAuth();
+  const { login, integrations } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -167,6 +167,16 @@ export function LoginPage() {
               Sign in to manage your inventory, sales, Udhar, and AI insights.
             </p>
           </div>
+
+          {integrations && integrations.dbConfigured === false && (
+            <div className="mb-5 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-900 space-y-1">
+              <p className="font-bold">Cloud PostgreSQL Database Required on Vercel</p>
+              <p>
+                Add <code className="px-1 py-0.5 bg-amber-100 rounded">DATABASE_URL</code> (or{' '}
+                <code className="px-1 py-0.5 bg-amber-100 rounded">POSTGRES_URL</code>) from Supabase PostgreSQL or Vercel/Neon Postgres in Vercel Environment Variables and redeploy.
+              </p>
+            </div>
+          )}
 
           {error && (
             <div className="mb-5 rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm font-medium text-rose-700">

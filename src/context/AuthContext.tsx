@@ -22,8 +22,9 @@ export interface ShopProfile {
 export interface IntegrationStatus {
   runtime?: string;
   nodeVersion?: string;
-  dbMode: 'local' | 'postgres' | 'supabase';
-  persistence?: 'cloud-postgres' | 'ephemeral-tmp' | 'persistent-disk';
+  dbConfigured?: boolean;
+  dbMode: 'local' | 'postgres' | 'supabase' | 'unconfigured';
+  persistence?: 'cloud-postgres' | 'not-configured' | 'persistent-disk';
   supabaseConfigured: boolean;
   geminiConfigured: boolean;
   geminiModel: string;
@@ -64,7 +65,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!token) {
       setUser(null);
       setShop(null);
-      setLoading(false);
+      try {
+        const status = await apiFetch<IntegrationStatus>('/api/auth/integrations');
+        setIntegrations(status);
+      } catch {
+        // ignore
+      } finally {
+        setLoading(false);
+      }
       return;
     }
     try {

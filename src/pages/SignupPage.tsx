@@ -19,7 +19,7 @@ const SHOP_CATEGORIES = [
 ];
 
 export function SignupPage() {
-  const { signup } = useAuth();
+  const { signup, integrations } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -104,6 +104,16 @@ export function SignupPage() {
             <h2 className="text-2xl font-extrabold text-[#20202A]">Create Your Shop Account</h2>
             <p className="text-sm text-slate-500 mt-1">Start managing inventory, billing, expenses & AI intelligence.</p>
           </div>
+
+          {integrations && integrations.dbConfigured === false && (
+            <div className="mb-4 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-900 space-y-1">
+              <p className="font-bold">Cloud PostgreSQL Database Required on Vercel</p>
+              <p>
+                Add <code className="px-1 py-0.5 bg-amber-100 rounded">DATABASE_URL</code> (or{' '}
+                <code className="px-1 py-0.5 bg-amber-100 rounded">POSTGRES_URL</code>) from Supabase PostgreSQL or Vercel/Neon Postgres in Vercel Environment Variables and redeploy.
+              </p>
+            </div>
+          )}
 
           {error && (
             <div className="mb-4 rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm font-medium text-rose-700">

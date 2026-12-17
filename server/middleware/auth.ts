@@ -1,7 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { verifyJwt } from '../utils/crypto.js';
 import { getDb } from '../db/client.js';
-import { env, isServerless } from '../config/env.js';
 
 export interface AuthContext {
   userId: string;
@@ -46,13 +45,9 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     );
 
     if (!shop) {
-      const ephemeralHint =
-        isServerless && !env.DATABASE_URL
-          ? 'Shop account not found on this serverless instance (ephemeral /tmp storage reset). Please sign in or register again, or configure DATABASE_URL / POSTGRES_URL for persistent cloud database storage.'
-          : 'Shop account not found or unauthorized. Please sign in again.';
       res.status(401).json({
         code: 'SHOP_NOT_FOUND_OR_SESSION_STALE',
-        error: ephemeralHint,
+        error: 'Shop account not found or unauthorized. Please sign in again.',
       });
       return;
     }

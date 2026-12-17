@@ -70,7 +70,11 @@ export function createApp() {
   // Global error handler
   app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     console.error('Server error:', err);
-    res.status(err?.status || 500).json({ error: err?.message || 'Internal server error' });
+    const status = err?.status || (err?.code === 'DATABASE_NOT_CONFIGURED' ? 503 : 500);
+    res.status(status).json({
+      code: err?.code,
+      error: err?.message || 'Internal server error',
+    });
   });
 
   return app;

@@ -30,12 +30,14 @@ export interface InvoiceValidationResult {
   inconsistencies: string[];
 }
 
-export async function extractTextFromDocument(filePath: string, mimeType: string): Promise<string> {
-  const ext = path.extname(filePath).toLowerCase();
+export async function extractTextFromDocument(
+  fileInput: Buffer | string,
+  mimeType: string
+): Promise<string> {
+  const buffer = Buffer.isBuffer(fileInput) ? fileInput : fs.readFileSync(fileInput);
+  const ext = Buffer.isBuffer(fileInput) ? '' : path.extname(fileInput).toLowerCase();
 
   if (mimeType === 'application/pdf' || ext === '.pdf') {
-    const buffer = fs.readFileSync(filePath);
-    // Use pdf-parse internal lib entry to avoid pdf-parse's index.js test-file quirk in ESM
     const pdfModule = (await import('pdf-parse/lib/pdf-parse.js')) as any;
     const pdfParse = pdfModule.default || pdfModule;
     const parsed = await pdfParse(buffer);
@@ -62,7 +64,7 @@ export async function extractTextFromDocument(filePath: string, mimeType: string
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error('OCR init timeout')), 10000)),
     ]);
     const result = await Promise.race([
-      worker.recognize(filePath),
+      worker.recognize(buffer),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error('OCR timeout')), 10000)),
     ]);
     return (result.data.text || '').trim();

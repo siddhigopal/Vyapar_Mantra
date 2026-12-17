@@ -1,7 +1,5 @@
 import { Router } from 'express';
 import multer from 'multer';
-import path from 'node:path';
-import fs from 'node:fs';
 import { v4 as uuidv4 } from 'uuid';
 import { requireAuth } from '../middleware/auth.js';
 import { getDb } from '../db/sqlite.js';
@@ -21,20 +19,8 @@ const VALID_CATEGORIES = [
   'Other',
 ];
 
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => {
-    const dir = path.join(env.UPLOAD_DIR, 'receipts');
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    cb(null, dir);
-  },
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname) || '.bin';
-    cb(null, `${Date.now()}-${uuidv4()}${ext}`);
-  },
-});
-
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: env.MAX_UPLOAD_SIZE_MB * 1024 * 1024 },
 });
 
@@ -98,10 +84,20 @@ router.post('/', upload.single('receipt'), async (req, res, next) => {
     }
 
     const dateStr = expenseDate ? String(expenseDate).slice(0, 10) : new Date().toISOString().slice(0, 10);
-    const receiptPath = req.file ? path.relative(env.UPLOAD_DIR, req.file.path).replace(/\\/g, '/') : null;
-
     const db = await getDb();
     const id = uuidv4();
+    let receiptRef: string | null = null;
+
+    if (req.file) {
+      const fileId = uuidv4();
+      await db.run(
+        `INSERT INTO uploaded_files (id, shop_id, file_name, mime_type, data_base64)
+         VALUES (?, ?, ?, ?, ?)`,
+        [fileId, req.auth!.shopId, req.file.originalname, req.file.mimetype, req.file.buffer.toString('base64')]
+      );
+      receiptRef = `dbfile:${fileId}`;
+    }
+
     await db.run(
       `INSERT INTO expenses (id, shop_id, category, amount, expense_date, payment_method, description, receipt_path)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -113,7 +109,7 @@ router.post('/', upload.single('receipt'), async (req, res, next) => {
         dateStr,
         paymentMethod || 'Cash',
         description !== undefined ? String(description).trim() : '',
-        receiptPath,
+        receiptRef,
       ]
     );
 
@@ -148,9 +144,16 @@ router.put('/:id', upload.single('receipt'), async (req, res, next) => {
       return;
     }
 
-    const receiptPath = req.file
-      ? path.relative(env.UPLOAD_DIR, req.file.path).replace(/\\/g, '/')
-      : existing.receipt_path;
+    let receiptRef = existing.receipt_path;
+    if (req.file) {
+      const fileId = uuidv4();
+      await db.run(
+        `INSERT INTO uploaded_files (id, shop_id, file_name, mime_type, data_base64)
+         VALUES (?, ?, ?, ?, ?)`,
+        [fileId, req.auth!.shopId, req.file.originalname, req.file.mimetype, req.file.buffer.toString('base64')]
+      );
+      receiptRef = `dbfile:${fileId}`;
+    }
 
     await db.run(
       `UPDATE expenses SET
@@ -168,7 +171,7 @@ router.put('/:id', upload.single('receipt'), async (req, res, next) => {
         expenseDate ? String(expenseDate).slice(0, 10) : null,
         paymentMethod || null,
         description !== undefined ? String(description).trim() : null,
-        receiptPath,
+        receiptRef,
         expenseId,
         req.auth!.shopId,
       ]
@@ -211,12 +214,22 @@ router.get('/:id/receipt', async (req, res, next) => {
       return;
     }
 
-    const fullPath = path.resolve(env.UPLOAD_DIR, exp.receipt_path);
-    if (!fullPath.startsWith(env.UPLOAD_DIR) || !fs.existsSync(fullPath)) {
-      res.status(404).json({ error: 'Receipt file missing on disk.' });
+    if (exp.receipt_path.startsWith('dbfile:')) {
+      const fileId = exp.receipt_path.slice('dbfile:'.length);
+      const fileRow = await db.get<{ mime_type: string; data_base64: string; file_name: string }>(
+        'SELECT mime_type, data_base64, file_name FROM uploaded_files WHERE id = ? AND shop_id = ?',
+        [fileId, req.auth!.shopId]
+      );
+      if (!fileRow) {
+        res.status(404).json({ error: 'Receipt file not found in database.' });
+        return;
+      }
+      res.type(fileRow.mime_type);
+      res.send(Buffer.from(fileRow.data_base64, 'base64'));
       return;
     }
-    res.sendFile(fullPath);
+
+    res.status(404).json({ error: 'Legacy receipt path unavailable.' });
   } catch (err) {
     next(err);
   }

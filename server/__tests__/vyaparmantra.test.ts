@@ -4,7 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setDbForTesting } from '../db/sqlite.js';
-import { getDb } from '../db/client.js';
+import { getDb, resetDbForTesting } from '../db/client.js';
 import { createApp } from '../app.js';
 import { env } from '../config/env.js';
 import { validateExtractedInvoice } from '../services/ocrService.js';
@@ -481,6 +481,144 @@ describe('VyaparMantra Backend Integration Suite', () => {
     } finally {
       vercelServer.closeAllConnections?.();
       await new Promise<void>((resolve) => vercelServer.close(() => resolve()));
+    }
+  });
+
+  it('refuses ephemeral /tmp fallback when VERCEL=1 without DATABASE_URL and persists across separate serverless requests', async () => {
+    // 1. Verify VERCEL=1 without DATABASE_URL returns 503 DATABASE_NOT_CONFIGURED (never /tmp)
+    const prevVercel = process.env.VERCEL;
+    const prevDbUrl = process.env.DATABASE_URL;
+    const prevDbPath = env.DB_PATH;
+    const tempPersistDb = path.join(process.cwd(), 'data', `test-persist-${Date.now()}.db`);
+
+    try {
+      process.env.VERCEL = '1';
+      delete process.env.DATABASE_URL;
+      env.DATABASE_URL = '';
+      resetDbForTesting();
+
+      const { default: handlerNoDb } = await import('../../api/index.js');
+      const noDbSrv = http.createServer((req, res) => handlerNoDb(req, res));
+      await new Promise<void>((resolve) => noDbSrv.listen(0, () => resolve()));
+      try {
+        const addr = noDbSrv.address() as { port: number };
+        const res503 = await fetch(`http://127.0.0.1:${addr.port}/api/index?__vpath=auth/signup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName: 'NoDb',
+            shopName: 'NoDb Mart',
+            email: 'nodb@store.in',
+            password: 'password123',
+            confirmPassword: 'password123',
+          }),
+        });
+        expect(res503.status).toBe(503);
+        const body503 = (await res503.json()) as any;
+        expect(body503.code).toBe('DATABASE_NOT_CONFIGURED');
+      } finally {
+        noDbSrv.closeAllConnections?.();
+        await new Promise<void>((resolve) => noDbSrv.close(() => resolve()));
+      }
+
+      // 2. Verify persistence across two separate serverless instances sharing a persistent DB
+      delete process.env.VERCEL;
+      env.DB_PATH = tempPersistDb;
+      resetDbForTesting();
+
+      const { default: handlerInstA } = await import('../../api/index.js');
+      const srvA = http.createServer((req, res) => handlerInstA(req, res));
+      await new Promise<void>((resolve) => srvA.listen(0, () => resolve()));
+      let savedToken = '';
+      let uploadedDocId = '';
+      try {
+        const addrA = srvA.address() as { port: number };
+        const urlA = `http://127.0.0.1:${addrA.port}`;
+
+        const reg = await fetch(`${urlA}/api/index?__vpath=auth/signup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName: 'Persist Owner',
+            shopName: 'Persist Kirana',
+            email: 'persist@store.in',
+            password: 'password123',
+            confirmPassword: 'password123',
+            includeSampleData: true,
+          }),
+        });
+        expect(reg.status).toBe(201);
+        const regData = (await reg.json()) as any;
+        savedToken = regData.token;
+
+        // Upload receipt image into DB uploaded_files table on Instance A
+        const samplePng = Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+          'base64'
+        );
+        const fd = new FormData();
+        fd.append('document', new Blob([samplePng], { type: 'image/png' }), 'persist-bill.png');
+        const upRes = await fetch(`${urlA}/api/index?__vpath=invoice-pilot/upload`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${savedToken}` },
+          body: fd,
+        });
+        expect(upRes.status).toBe(201);
+        uploadedDocId = ((await upRes.json()) as any).document.id;
+      } finally {
+        srvA.closeAllConnections?.();
+        await new Promise<void>((resolve) => srvA.close(() => resolve()));
+      }
+
+      // Simulate cold start on Instance B (reset cached DB connection)
+      resetDbForTesting();
+      const { default: handlerInstB } = await import('../../api/index.js');
+      const srvB = http.createServer((req, res) => handlerInstB(req, res));
+      await new Promise<void>((resolve) => srvB.listen(0, () => resolve()));
+      try {
+        const addrB = srvB.address() as { port: number };
+        const urlB = `http://127.0.0.1:${addrB.port}`;
+
+        const loginB = await fetch(`${urlB}/api/index?__vpath=auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: 'persist@store.in', password: 'password123' }),
+        });
+        expect(loginB.status).toBe(200);
+        const loginData = (await loginB.json()) as any;
+        expect(loginData.shop.name).toBe('Persist Kirana');
+
+        // Verify uploaded file & dashboard persist on Instance B
+        const dashB = await fetch(`${urlB}/api/index?__vpath=dashboard/summary`, {
+          headers: { Authorization: `Bearer ${savedToken}` },
+        });
+        expect(dashB.status).toBe(200);
+        const dashData = (await dashB.json()) as any;
+        expect(dashData.kpis.totalProducts).toBe(10);
+
+        const fileB = await fetch(`${urlB}/api/index?__vpath=invoice-pilot/documents/${uploadedDocId}/file`, {
+          headers: { Authorization: `Bearer ${savedToken}` },
+        });
+        expect(fileB.status).toBe(200);
+      } finally {
+        srvB.closeAllConnections?.();
+        await new Promise<void>((resolve) => srvB.close(() => resolve()));
+      }
+    } finally {
+      if (prevVercel !== undefined) process.env.VERCEL = prevVercel;
+      else delete process.env.VERCEL;
+      if (prevDbUrl !== undefined) process.env.DATABASE_URL = prevDbUrl;
+      env.DB_PATH = prevDbPath;
+      resetDbForTesting();
+      for (const suffix of ['', '-wal', '-shm']) {
+        if (fs.existsSync(`${tempPersistDb}${suffix}`)) {
+          try {
+            fs.unlinkSync(`${tempPersistDb}${suffix}`);
+          } catch {
+            // ignore Windows file lock delay
+          }
+        }
+      }
     }
   });
 });

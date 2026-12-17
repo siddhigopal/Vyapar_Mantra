@@ -1,6 +1,16 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { Pool, type PoolClient } from 'pg';
-import { env } from '../config/env.js';
+import { env, isServerless } from '../config/env.js';
+
+export class DatabaseConfigError extends Error {
+  code = 'DATABASE_NOT_CONFIGURED';
+  status = 503;
+  constructor() {
+    super(
+      'Persistent cloud database is not configured for serverless production. Add DATABASE_URL (or POSTGRES_URL) from Supabase PostgreSQL or Vercel/Neon Postgres in Vercel Environment Variables.'
+    );
+  }
+}
 
 export interface RunResult {
   changes: number;
@@ -144,6 +154,15 @@ const SCHEMA_SQL = `
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
 
+  CREATE TABLE IF NOT EXISTS uploaded_files (
+    id TEXT PRIMARY KEY,
+    shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+    file_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    data_base64 TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+
   CREATE TABLE IF NOT EXISTS expenses (
     id TEXT PRIMARY KEY,
     shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
@@ -234,6 +253,7 @@ const SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_expenses_shop_date ON expenses(shop_id, expense_date);
   CREATE INDEX IF NOT EXISTS idx_customers_shop ON customers(shop_id);
   CREATE INDEX IF NOT EXISTS idx_invoices_shop ON invoices(shop_id, issued_at);
+  CREATE INDEX IF NOT EXISTS idx_uploaded_files_shop ON uploaded_files(shop_id);
 `;
 
 function toPostgresSql(sql: string): string {
@@ -341,12 +361,30 @@ function wrapPgQueryable(queryable: Pool | PoolClient, pool?: Pool): DbClient {
 
 let cachedClient: DbClient | null = null;
 let readyPromise: Promise<DbClient> | null = null;
+let activeSqlite: DatabaseSync | null = null;
+let activePool: Pool | null = null;
 
 export function setDbForTesting(sqliteDb: DatabaseSync) {
   sqliteDb.exec('PRAGMA foreign_keys = ON;');
   sqliteDb.exec(SCHEMA_SQL);
+  activeSqlite = sqliteDb;
   cachedClient = wrapSqlite(sqliteDb);
   readyPromise = Promise.resolve(cachedClient);
+}
+
+export function resetDbForTesting() {
+  try {
+    activeSqlite?.close();
+  } catch {
+    // ignore
+  }
+  activeSqlite = null;
+  if (activePool) {
+    activePool.end().catch(() => {});
+    activePool = null;
+  }
+  cachedClient = null;
+  readyPromise = null;
 }
 
 export async function getDb(): Promise<DbClient> {
@@ -354,29 +392,51 @@ export async function getDb(): Promise<DbClient> {
   if (readyPromise) return readyPromise;
 
   readyPromise = (async () => {
-    if (env.DATABASE_URL) {
-      const pool = new Pool({
-        connectionString: env.DATABASE_URL,
-        ssl: env.DATABASE_URL.includes('localhost') || env.DATABASE_URL.includes('127.0.0.1')
-          ? false
-          : { rejectUnauthorized: false },
-        max: 5,
-      });
-      const client = wrapPgQueryable(pool, pool);
-      await client.exec(SCHEMA_SQL);
+    try {
+      const runtimeDatabaseUrl =
+        process.env.DATABASE_URL ||
+        process.env.POSTGRES_URL ||
+        process.env.SUPABASE_DB_URL ||
+        process.env.POSTGRES_URL_NON_POOLING ||
+        env.DATABASE_URL;
+
+      if (runtimeDatabaseUrl) {
+        const pool = new Pool({
+          connectionString: runtimeDatabaseUrl,
+          ssl:
+            runtimeDatabaseUrl.includes('localhost') || runtimeDatabaseUrl.includes('127.0.0.1')
+              ? false
+              : { rejectUnauthorized: false },
+          max: 5,
+        });
+        activePool = pool;
+        const client = wrapPgQueryable(pool, pool);
+        await client.exec(SCHEMA_SQL);
+        cachedClient = client;
+        return client;
+      }
+
+      // Never fall back to ephemeral /tmp storage in serverless production
+      const runningServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || isServerless);
+      if (runningServerless) {
+        throw new DatabaseConfigError();
+      }
+
+      const sqliteDb = new DatabaseSync(env.DB_PATH);
+      activeSqlite = sqliteDb;
+      sqliteDb.exec('PRAGMA foreign_keys = ON;');
+      if (env.DB_PATH !== ':memory:') {
+        sqliteDb.exec('PRAGMA journal_mode = WAL;');
+      }
+      sqliteDb.exec(SCHEMA_SQL);
+      const client = wrapSqlite(sqliteDb);
       cachedClient = client;
       return client;
+    } catch (err) {
+      // Allow retry if transient connection/config error occurred
+      readyPromise = null;
+      throw err;
     }
-
-    const sqliteDb = new DatabaseSync(env.DB_PATH);
-    sqliteDb.exec('PRAGMA foreign_keys = ON;');
-    if (env.DB_PATH !== ':memory:') {
-      sqliteDb.exec('PRAGMA journal_mode = WAL;');
-    }
-    sqliteDb.exec(SCHEMA_SQL);
-    const client = wrapSqlite(sqliteDb);
-    cachedClient = client;
-    return client;
   })();
 
   return readyPromise;

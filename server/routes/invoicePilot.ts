@@ -1,7 +1,5 @@
 import { Router } from 'express';
 import multer from 'multer';
-import path from 'node:path';
-import fs from 'node:fs';
 import { v4 as uuidv4 } from 'uuid';
 import { requireAuth } from '../middleware/auth.js';
 import { getDb } from '../db/sqlite.js';
@@ -24,20 +22,8 @@ const ALLOWED_MIMES = new Set([
   'image/webp',
 ]);
 
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => {
-    const dir = path.join(env.UPLOAD_DIR, 'invoices');
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    cb(null, dir);
-  },
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname) || '.bin';
-    cb(null, `${Date.now()}-${uuidv4()}${ext}`);
-  },
-});
-
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: env.MAX_UPLOAD_SIZE_MB * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (!ALLOWED_MIMES.has(file.mimetype.toLowerCase())) {
@@ -99,13 +85,23 @@ router.get('/documents/:id/file', async (req, res, next) => {
       res.status(404).json({ error: 'Document not found.' });
       return;
     }
-    const fullPath = path.resolve(env.UPLOAD_DIR, row.storage_path);
-    if (!fullPath.startsWith(env.UPLOAD_DIR) || !fs.existsSync(fullPath)) {
-      res.status(404).json({ error: 'Uploaded file not found on server.' });
+
+    if (row.storage_path.startsWith('dbfile:')) {
+      const fileId = row.storage_path.slice('dbfile:'.length);
+      const fileRow = await db.get<{ mime_type: string; data_base64: string }>(
+        'SELECT mime_type, data_base64 FROM uploaded_files WHERE id = ? AND shop_id = ?',
+        [fileId, req.auth!.shopId]
+      );
+      if (!fileRow) {
+        res.status(404).json({ error: 'Document file not found in database.' });
+        return;
+      }
+      res.type(fileRow.mime_type);
+      res.send(Buffer.from(fileRow.data_base64, 'base64'));
       return;
     }
-    res.type(row.file_type);
-    res.sendFile(fullPath);
+
+    res.status(404).json({ error: 'Uploaded file unavailable.' });
   } catch (err) {
     next(err);
   }
@@ -121,11 +117,18 @@ router.post('/upload', upload.single('document'), async (req, res, next) => {
     const db = await getDb();
     const shopId = req.auth!.shopId;
     const docId = uuidv4();
-    const relPath = path.relative(env.UPLOAD_DIR, req.file.path).replace(/\\/g, '/');
+    const fileId = uuidv4();
+    const storageRef = `dbfile:${fileId}`;
+
+    await db.run(
+      `INSERT INTO uploaded_files (id, shop_id, file_name, mime_type, data_base64)
+       VALUES (?, ?, ?, ?, ?)`,
+      [fileId, shopId, req.file.originalname, req.file.mimetype, req.file.buffer.toString('base64')]
+    );
 
     let ocrText = '';
     try {
-      ocrText = await extractTextFromDocument(req.file.path, req.file.mimetype);
+      ocrText = await extractTextFromDocument(req.file.buffer, req.file.mimetype);
     } catch (ocrErr: any) {
       ocrText = '';
       console.warn('OCR warning:', ocrErr?.message);
@@ -152,7 +155,7 @@ router.post('/upload', upload.single('document'), async (req, res, next) => {
       try {
         extracted = await extractInvoiceWithGemini({
           ocrText,
-          filePath: req.file.path,
+          fileBuffer: req.file.buffer,
           mimeType: req.file.mimetype,
         });
         aiExtractionUsed = true;
@@ -178,7 +181,7 @@ router.post('/upload', upload.single('document'), async (req, res, next) => {
         shopId,
         req.file.originalname,
         req.file.mimetype,
-        relPath,
+        storageRef,
         ocrText,
         JSON.stringify(extracted),
         validation.validation_status,

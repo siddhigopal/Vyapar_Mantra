@@ -353,7 +353,8 @@ CRITICAL RULES:
 
 export async function extractInvoiceWithGemini(params: {
   ocrText: string;
-  filePath: string;
+  fileBuffer?: Buffer;
+  filePath?: string;
   mimeType: string;
 }): Promise<ExtractedInvoiceData> {
   const ai = getClient();
@@ -370,14 +371,20 @@ ${params.ocrText || '(No text extracted via local OCR)'}
 
   // Attach binary image or PDF directly for multimodal Gemini vision accuracy
   const supportedInline = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
-  if (supportedInline.includes(params.mimeType) && fs.existsSync(params.filePath)) {
-    const b64 = fs.readFileSync(params.filePath).toString('base64');
-    parts.push({
-      inlineData: {
-        mimeType: params.mimeType,
-        data: b64,
-      },
-    });
+  if (supportedInline.includes(params.mimeType)) {
+    const b64 = params.fileBuffer
+      ? params.fileBuffer.toString('base64')
+      : params.filePath && fs.existsSync(params.filePath)
+        ? fs.readFileSync(params.filePath).toString('base64')
+        : null;
+    if (b64) {
+      parts.push({
+        inlineData: {
+          mimeType: params.mimeType,
+          data: b64,
+        },
+      });
+    }
   }
 
   const response = await ai.models.generateContent({

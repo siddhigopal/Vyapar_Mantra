@@ -168,13 +168,15 @@ export function SettingsPage() {
             <p className="text-sm font-extrabold text-[#20202A] mt-1">
               {integrations?.dbMode === 'postgres'
                 ? 'Cloud PostgreSQL + JWT'
-                : 'Local SQLite + JWT'}
+                : integrations?.dbMode === 'unconfigured'
+                  ? 'Database Not Configured'
+                  : 'Local SQLite + JWT'}
             </p>
             <p className="text-slate-500 mt-1">
               {integrations?.persistence === 'cloud-postgres'
                 ? 'Persistent cloud PostgreSQL active across all serverless instances'
-                : integrations?.persistence === 'ephemeral-tmp'
-                  ? 'Warning: Vercel /tmp resets on cold starts — set DATABASE_URL or POSTGRES_URL for persistent storage'
+                : integrations?.persistence === 'not-configured'
+                  ? 'Set DATABASE_URL or POSTGRES_URL in Vercel Environment Variables'
                   : 'Persistent local SQLite storage'}
             </p>
           </div>
