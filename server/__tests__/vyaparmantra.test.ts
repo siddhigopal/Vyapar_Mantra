@@ -428,8 +428,8 @@ describe('VyaparMantra Backend Integration Suite', () => {
     }
   });
 
-  it('routes Vercel serverless api/[...path].ts handler for signup, login, and me', async () => {
-    const { default: vercelHandler } = await import('../../api/[...path].js');
+  it('routes Vercel serverless api/index.ts handler with rewrite query param for signup, login, me, and query params', async () => {
+    const { default: vercelHandler } = await import('../../api/index.js');
     const vercelServer = http.createServer((req, res) => vercelHandler(req, res));
     await new Promise<void>((resolve) => vercelServer.listen(0, () => resolve()));
 
@@ -437,7 +437,8 @@ describe('VyaparMantra Backend Integration Suite', () => {
       const addr = vercelServer.address() as { port: number };
       const vBase = `http://127.0.0.1:${addr.port}`;
 
-      const signupRes = await fetch(`${vBase}/api/auth/signup`, {
+      // Simulate Vercel rewrite: /api/auth/signup -> /api/index?__vpath=auth/signup
+      const signupRes = await fetch(`${vBase}/api/index?__vpath=auth/signup`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -455,7 +456,7 @@ describe('VyaparMantra Backend Integration Suite', () => {
       const signupJson = (await signupRes.json()) as any;
       expect(signupJson.token).toBeTruthy();
 
-      const loginRes = await fetch(`${vBase}/api/auth/login`, {
+      const loginRes = await fetch(`${vBase}/api/index?__vpath=auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: 'vercel-owner@store.in', password: 'password123' }),
@@ -463,6 +464,13 @@ describe('VyaparMantra Backend Integration Suite', () => {
       expect(loginRes.status).toBe(200);
       const loginJson = (await loginRes.json()) as any;
       expect(loginJson.shop.name).toBe('Vercel Kirana');
+
+      const dashRes = await fetch(`${vBase}/api/index?__vpath=dashboard/summary&range=30d`, {
+        headers: { Authorization: `Bearer ${loginJson.token}` },
+      });
+      expect(dashRes.status).toBe(200);
+      const dashJson = (await dashRes.json()) as any;
+      expect(dashJson.kpis.totalProducts).toBe(10);
 
       const meRes = await fetch(`${vBase}/api/auth/me`, {
         headers: { Authorization: `Bearer ${loginJson.token}` },
