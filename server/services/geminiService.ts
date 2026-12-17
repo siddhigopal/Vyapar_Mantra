@@ -1,6 +1,6 @@
 import { GoogleGenAI, Type, type FunctionDeclaration } from '@google/genai';
 import fs from 'node:fs';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbClient } from '../db/client.js';
 import { env } from '../config/env.js';
 import {
   getTotalSales,
@@ -172,7 +172,7 @@ const SHOP_TOOLS: FunctionDeclaration[] = [
   },
 ];
 
-function executeShopTool(db: DatabaseSync, shopId: string, name: string, args: Record<string, any>) {
+async function executeShopTool(db: DbClient, shopId: string, name: string, args: Record<string, any>) {
   switch (name) {
     case 'get_total_sales':
       return getTotalSales(db, shopId, args);
@@ -207,7 +207,7 @@ export interface ChatTurn {
 }
 
 export async function runAssistantChat(params: {
-  db: DatabaseSync;
+  db: DbClient;
   shopId: string;
   shopName: string;
   ownerName: string;
@@ -243,9 +243,9 @@ CRITICAL RULES:
   const executedToolNames: string[] = [];
   let finalText = '';
 
-  // Tool-calling loop (max 6 rounds) with transient 503/high-demand fallback
+  // Tool-calling loop (max 6 rounds) with fast transient 503/high-demand fallback
   const modelFallbacks = Array.from(
-    new Set([env.GEMINI_MODEL, 'gemini-3.5-flash-lite', 'gemini-3.5-flash'])
+    new Set([env.GEMINI_MODEL, 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-flash-latest'])
   );
 
   for (let round = 0; round < 6; round++) {
@@ -302,7 +302,7 @@ CRITICAL RULES:
         executedToolNames.push(callName);
         params.onEvent?.({ type: 'tool_call', data: { name: callName, args: callArgs } });
 
-        const toolResult = executeShopTool(params.db, params.shopId, callName, callArgs);
+        const toolResult = await executeShopTool(params.db, params.shopId, callName, callArgs);
         params.onEvent?.({ type: 'tool_result', data: { name: callName } });
 
         responseParts.push({

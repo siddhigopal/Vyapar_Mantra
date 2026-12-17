@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbClient } from '../db/client.js';
 
 export interface DateRangeFilter {
   startDate?: string;
@@ -6,7 +6,12 @@ export interface DateRangeFilter {
   days?: number;
 }
 
-function resolveDateBounds(filter?: DateRangeFilter): { startIso: string | null; endIso: string | null; startDateStr: string | null; endDateStr: string | null } {
+function resolveDateBounds(filter?: DateRangeFilter): {
+  startIso: string | null;
+  endIso: string | null;
+  startDateStr: string | null;
+  endDateStr: string | null;
+} {
   if (filter?.startDate || filter?.endDate) {
     const startDateStr = filter.startDate ? filter.startDate.slice(0, 10) : null;
     const endDateStr = filter.endDate ? filter.endDate.slice(0, 10) : null;
@@ -31,8 +36,8 @@ function resolveDateBounds(filter?: DateRangeFilter): { startIso: string | null;
   return { startIso: null, endIso: null, startDateStr: null, endDateStr: null };
 }
 
-export function getTotalSales(
-  db: DatabaseSync,
+export async function getTotalSales(
+  db: DbClient,
   shopId: string,
   options?: DateRangeFilter & { paymentMethod?: string }
 ) {
@@ -54,39 +59,41 @@ export function getTotalSales(
   }
 
   const where = clauses.join(' AND ');
-  const agg = db
-    .prepare(
-      `SELECT COALESCE(SUM(total_amount), 0) as totalRevenue,
-              COUNT(*) as totalTransactions,
-              COALESCE(AVG(total_amount), 0) as averageBillValue,
-              COALESCE(SUM(discount), 0) as totalDiscounts
-       FROM sales WHERE ${where}`
-    )
-    .get(...params) as {
-      totalRevenue: number;
-      totalTransactions: number;
-      averageBillValue: number;
-      totalDiscounts: number;
-    };
+  const agg = await db.get<{
+    totalRevenue: number;
+    totalTransactions: number;
+    averageBillValue: number;
+    totalDiscounts: number;
+  }>(
+    `SELECT COALESCE(SUM(total_amount), 0) as "totalRevenue",
+            COUNT(*) as "totalTransactions",
+            COALESCE(AVG(total_amount), 0) as "averageBillValue",
+            COALESCE(SUM(discount), 0) as "totalDiscounts"
+     FROM sales WHERE ${where}`,
+    params
+  );
 
-  const byMethod = db
-    .prepare(
-      `SELECT payment_method as method, COUNT(*) as count, COALESCE(SUM(total_amount), 0) as amount
-       FROM sales WHERE ${where} GROUP BY payment_method`
-    )
-    .all(...params) as Array<{ method: string; count: number; amount: number }>;
+  const byMethodRaw = await db.all<{ method: string; count: number; amount: number }>(
+    `SELECT payment_method as method, COUNT(*) as count, COALESCE(SUM(total_amount), 0) as amount
+     FROM sales WHERE ${where} GROUP BY payment_method`,
+    params
+  );
 
   return {
-    totalRevenue: Number(agg.totalRevenue.toFixed(2)),
-    totalTransactions: agg.totalTransactions,
-    averageBillValue: Number(agg.averageBillValue.toFixed(2)),
-    totalDiscounts: Number(agg.totalDiscounts.toFixed(2)),
-    byPaymentMethod: byMethod,
+    totalRevenue: Number(Number(agg?.totalRevenue || 0).toFixed(2)),
+    totalTransactions: Number(agg?.totalTransactions || 0),
+    averageBillValue: Number(Number(agg?.averageBillValue || 0).toFixed(2)),
+    totalDiscounts: Number(Number(agg?.totalDiscounts || 0).toFixed(2)),
+    byPaymentMethod: byMethodRaw.map((r) => ({
+      method: r.method,
+      count: Number(r.count || 0),
+      amount: Number(r.amount || 0),
+    })),
   };
 }
 
-export function getTotalExpenses(
-  db: DatabaseSync,
+export async function getTotalExpenses(
+  db: DbClient,
   shopId: string,
   options?: DateRangeFilter & { category?: string }
 ) {
@@ -108,32 +115,35 @@ export function getTotalExpenses(
   }
 
   const where = clauses.join(' AND ');
-  const agg = db
-    .prepare(
-      `SELECT COALESCE(SUM(amount), 0) as totalExpenses, COUNT(*) as expenseCount
-       FROM expenses WHERE ${where}`
-    )
-    .get(...params) as { totalExpenses: number; expenseCount: number };
+  const agg = await db.get<{ totalExpenses: number; expenseCount: number }>(
+    `SELECT COALESCE(SUM(amount), 0) as "totalExpenses", COUNT(*) as "expenseCount"
+     FROM expenses WHERE ${where}`,
+    params
+  );
 
-  const byCategory = db
-    .prepare(
-      `SELECT category, COUNT(*) as count, COALESCE(SUM(amount), 0) as amount
-       FROM expenses WHERE ${where} GROUP BY category ORDER BY amount DESC`
-    )
-    .all(...params) as Array<{ category: string; count: number; amount: number }>;
+  const byCategoryRaw = await db.all<{ category: string; count: number; amount: number }>(
+    `SELECT category, COUNT(*) as count, COALESCE(SUM(amount), 0) as amount
+     FROM expenses WHERE ${where} GROUP BY category ORDER BY amount DESC`,
+    params
+  );
 
   return {
-    totalExpenses: Number(agg.totalExpenses.toFixed(2)),
-    expenseCount: agg.expenseCount,
-    byCategory,
+    totalExpenses: Number(Number(agg?.totalExpenses || 0).toFixed(2)),
+    expenseCount: Number(agg?.expenseCount || 0),
+    byCategory: byCategoryRaw.map((r) => ({
+      category: r.category,
+      count: Number(r.count || 0),
+      amount: Number(r.amount || 0),
+    })),
   };
 }
 
-export function getNetProfit(db: DatabaseSync, shopId: string, options?: DateRangeFilter) {
-  const sales = getTotalSales(db, shopId, options);
-  const expenses = getTotalExpenses(db, shopId, options);
+export async function getNetProfit(db: DbClient, shopId: string, options?: DateRangeFilter) {
+  const [sales, expenses] = await Promise.all([
+    getTotalSales(db, shopId, options),
+    getTotalExpenses(db, shopId, options),
+  ]);
 
-  // Also compute cost of goods sold (COGS) from sale_items for gross profit insight
   const { startIso, endIso } = resolveDateBounds(options);
   const clauses = ['s.shop_id = ?'];
   const params: Array<string | number> = [shopId];
@@ -145,24 +155,25 @@ export function getNetProfit(db: DatabaseSync, shopId: string, options?: DateRan
     clauses.push('s.sold_at <= ?');
     params.push(endIso);
   }
-  const cogsRow = db
-    .prepare(
-      `SELECT COALESCE(SUM(si.cost_price * si.quantity), 0) as cogs
-       FROM sale_items si
-       JOIN sales s ON s.id = si.sale_id
-       WHERE ${clauses.join(' AND ')}`
-    )
-    .get(...params) as { cogs: number };
+  const cogsRow = await db.get<{ cogs: number }>(
+    `SELECT COALESCE(SUM(si.cost_price * si.quantity), 0) as cogs
+     FROM sale_items si
+     JOIN sales s ON s.id = si.sale_id
+     WHERE ${clauses.join(' AND ')}`,
+    params
+  );
 
-  const grossProfit = Number((sales.totalRevenue - cogsRow.cogs).toFixed(2));
+  const cogs = Number(cogsRow?.cogs || 0);
+  const grossProfit = Number((sales.totalRevenue - cogs).toFixed(2));
   const netProfit = Number((sales.totalRevenue - expenses.totalExpenses).toFixed(2));
-  const netProfitAfterCogs = Number((sales.totalRevenue - cogsRow.cogs - expenses.totalExpenses).toFixed(2));
-  const profitMarginPct = sales.totalRevenue > 0 ? Number(((netProfit / sales.totalRevenue) * 100).toFixed(2)) : 0;
+  const netProfitAfterCogs = Number((sales.totalRevenue - cogs - expenses.totalExpenses).toFixed(2));
+  const profitMarginPct =
+    sales.totalRevenue > 0 ? Number(((netProfit / sales.totalRevenue) * 100).toFixed(2)) : 0;
 
   return {
     totalRevenue: sales.totalRevenue,
     totalExpenses: expenses.totalExpenses,
-    cogs: Number(cogsRow.cogs.toFixed(2)),
+    cogs: Number(cogs.toFixed(2)),
     grossProfit,
     netProfit,
     netProfitAfterCogs,
@@ -190,31 +201,38 @@ export interface ProductInventoryRow {
   supplier_name: string | null;
 }
 
-export function getInventoryStatus(
-  db: DatabaseSync,
+export async function getInventoryStatus(
+  db: DbClient,
   shopId: string,
   options?: { category?: string; status?: string }
 ) {
-  const rows = db
-    .prepare(
-      `SELECT p.*, c.name as category_name, s.name as supplier_name
-       FROM products p
-       LEFT JOIN categories c ON c.id = p.category_id
-       LEFT JOIN suppliers s ON s.id = p.supplier_id
-       WHERE p.shop_id = ?
-       ORDER BY p.name ASC`
-    )
-    .all(shopId) as unknown as ProductInventoryRow[];
+  const rows = await db.all<ProductInventoryRow>(
+    `SELECT p.*, c.name as category_name, s.name as supplier_name
+     FROM products p
+     LEFT JOIN categories c ON c.id = p.category_id
+     LEFT JOIN suppliers s ON s.id = p.supplier_id
+     WHERE p.shop_id = ?
+     ORDER BY p.name ASC`,
+    [shopId]
+  );
 
   const enriched = rows
     .map((p) => {
-      const stockStatus =
-        p.quantity <= 0 ? 'Out of Stock' : p.quantity <= p.min_stock_level ? 'Low Stock' : 'In Stock';
+      const qty = Number(p.quantity);
+      const minLvl = Number(p.min_stock_level);
+      const pp = Number(p.purchase_price);
+      const sp = Number(p.selling_price);
+      const stockStatus = qty <= 0 ? 'Out of Stock' : qty <= minLvl ? 'Low Stock' : 'In Stock';
       return {
         ...p,
+        quantity: qty,
+        min_stock_level: minLvl,
+        purchase_price: pp,
+        selling_price: sp,
+        gst_rate: Number(p.gst_rate),
         stock_status: stockStatus,
-        stock_value: Number((p.quantity * p.purchase_price).toFixed(2)),
-        retail_value: Number((p.quantity * p.selling_price).toFixed(2)),
+        stock_value: Number((qty * pp).toFixed(2)),
+        retail_value: Number((qty * sp).toFixed(2)),
       };
     })
     .filter((p) => {
@@ -241,35 +259,56 @@ export function getInventoryStatus(
   };
 }
 
-export function getLowStockProducts(db: DatabaseSync, shopId: string) {
-  const rows = db
-    .prepare(
-      `SELECT p.id, p.name, p.sku, p.unit, p.quantity, p.min_stock_level, p.purchase_price, p.selling_price,
-              c.name as category_name, s.name as supplier_name, s.phone as supplier_phone
-       FROM products p
-       LEFT JOIN categories c ON c.id = p.category_id
-       LEFT JOIN suppliers s ON s.id = p.supplier_id
-       WHERE p.shop_id = ? AND p.quantity <= p.min_stock_level
-       ORDER BY p.quantity ASC`
-    )
-    .all(shopId) as Array<Record<string, any>>;
+export async function getLowStockProducts(db: DbClient, shopId: string) {
+  const rows = await db.all<Record<string, any>>(
+    `SELECT p.id, p.name, p.sku, p.unit, p.quantity, p.min_stock_level, p.purchase_price, p.selling_price,
+            c.name as category_name, s.name as supplier_name, s.phone as supplier_phone
+     FROM products p
+     LEFT JOIN categories c ON c.id = p.category_id
+     LEFT JOIN suppliers s ON s.id = p.supplier_id
+     WHERE p.shop_id = ? AND p.quantity <= p.min_stock_level
+     ORDER BY p.quantity ASC`,
+    [shopId]
+  );
 
   return rows.map((r) => ({
     ...r,
-    stock_status: r.quantity <= 0 ? 'Out of Stock' : 'Low Stock',
-    shortfall: Math.max(0, r.min_stock_level * 2 - r.quantity),
+    quantity: Number(r.quantity),
+    min_stock_level: Number(r.min_stock_level),
+    stock_status: Number(r.quantity) <= 0 ? 'Out of Stock' : 'Low Stock',
+    shortfall: Math.max(0, Number(r.min_stock_level) * 2 - Number(r.quantity)),
   }));
 }
 
-export function getCustomerCredits(db: DatabaseSync, shopId: string, onlyPending = false) {
+export interface CustomerRow {
+  id: string;
+  shop_id: string;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  total_purchases: number;
+  total_paid: number;
+  pending_udhar: number;
+  notes: string | null;
+  is_sample: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function getCustomerCredits(db: DbClient, shopId: string, onlyPending = false) {
   const sql = onlyPending
     ? 'SELECT * FROM customers WHERE shop_id = ? AND pending_udhar > 0 ORDER BY pending_udhar DESC'
     : 'SELECT * FROM customers WHERE shop_id = ? ORDER BY pending_udhar DESC, name ASC';
-  const customers = db.prepare(sql).all(shopId) as Array<Record<string, any>>;
-  const totalPendingUdhar = Number(
-    customers.reduce((acc, c) => acc + Number(c.pending_udhar || 0), 0).toFixed(2)
-  );
-  const pendingCustomersCount = customers.filter((c) => Number(c.pending_udhar) > 0).length;
+  const raw = await db.all<CustomerRow>(sql, [shopId]);
+  const customers = raw.map((c) => ({
+    ...c,
+    total_purchases: Number(c.total_purchases || 0),
+    total_paid: Number(c.total_paid || 0),
+    pending_udhar: Number(c.pending_udhar || 0),
+  }));
+  const totalPendingUdhar = Number(customers.reduce((acc, c) => acc + c.pending_udhar, 0).toFixed(2));
+  const pendingCustomersCount = customers.filter((c) => c.pending_udhar > 0).length;
 
   return {
     totalPendingUdhar,
@@ -279,7 +318,7 @@ export function getCustomerCredits(db: DatabaseSync, shopId: string, onlyPending
   };
 }
 
-export function getTopSellingProducts(db: DatabaseSync, shopId: string, limit = 10, days?: number) {
+export async function getTopSellingProducts(db: DbClient, shopId: string, limit = 10, days?: number) {
   const { startIso } = resolveDateBounds(days ? { days } : undefined);
   const clauses = ['s.shop_id = ?'];
   const params: Array<string | number> = [shopId];
@@ -289,56 +328,69 @@ export function getTopSellingProducts(db: DatabaseSync, shopId: string, limit = 
   }
   params.push(limit);
 
-  return db
-    .prepare(
-      `SELECT si.product_id, si.product_name,
-              SUM(si.quantity) as total_quantity_sold,
-              SUM(si.total_price) as total_revenue,
-              SUM((si.unit_price - si.cost_price) * si.quantity) as estimated_profit
-       FROM sale_items si
-       JOIN sales s ON s.id = si.sale_id
-       WHERE ${clauses.join(' AND ')}
-       GROUP BY si.product_id, si.product_name
-       ORDER BY total_quantity_sold DESC, total_revenue DESC
-       LIMIT ?`
-    )
-    .all(...params) as Array<{
-      product_id: string;
-      product_name: string;
-      total_quantity_sold: number;
-      total_revenue: number;
-      estimated_profit: number;
-    }>;
+  const rows = await db.all<{
+    product_id: string;
+    product_name: string;
+    total_quantity_sold: number;
+    total_revenue: number;
+    estimated_profit: number;
+  }>(
+    `SELECT si.product_id, si.product_name,
+            SUM(si.quantity) as total_quantity_sold,
+            SUM(si.total_price) as total_revenue,
+            SUM((si.unit_price - si.cost_price) * si.quantity) as estimated_profit
+     FROM sale_items si
+     JOIN sales s ON s.id = si.sale_id
+     WHERE ${clauses.join(' AND ')}
+     GROUP BY si.product_id, si.product_name
+     ORDER BY total_quantity_sold DESC, total_revenue DESC
+     LIMIT ?`,
+    params
+  );
+
+  return rows.map((r) => ({
+    ...r,
+    total_quantity_sold: Number(r.total_quantity_sold || 0),
+    total_revenue: Number(r.total_revenue || 0),
+    estimated_profit: Number(r.estimated_profit || 0),
+  }));
 }
 
-export function getSalesTrends(db: DatabaseSync, shopId: string, days = 14) {
+export async function getSalesTrends(db: DbClient, shopId: string, days = 14) {
   const { startIso, startDateStr } = resolveDateBounds({ days });
-  const salesByDay = db
-    .prepare(
-      `SELECT substr(sold_at, 1, 10) as date,
-              COALESCE(SUM(total_amount), 0) as revenue,
-              COUNT(*) as transactions
-       FROM sales
-       WHERE shop_id = ? AND sold_at >= ?
-       GROUP BY substr(sold_at, 1, 10)
-       ORDER BY date ASC`
-    )
-    .all(shopId, startIso!) as Array<{ date: string; revenue: number; transactions: number }>;
+  const salesByDay = await db.all<{ date: string; revenue: number; transactions: number }>(
+    `SELECT substr(sold_at, 1, 10) as date,
+            COALESCE(SUM(total_amount), 0) as revenue,
+            COUNT(*) as transactions
+     FROM sales
+     WHERE shop_id = ? AND sold_at >= ?
+     GROUP BY substr(sold_at, 1, 10)
+     ORDER BY date ASC`,
+    [shopId, startIso!]
+  );
 
-  const expensesByDay = db
-    .prepare(
-      `SELECT expense_date as date, COALESCE(SUM(amount), 0) as expense
-       FROM expenses
-       WHERE shop_id = ? AND expense_date >= ?
-       GROUP BY expense_date
-       ORDER BY date ASC`
-    )
-    .all(shopId, startDateStr!) as Array<{ date: string; expense: number }>;
+  const expensesByDay = await db.all<{ date: string; expense: number }>(
+    `SELECT expense_date as date, COALESCE(SUM(amount), 0) as expense
+     FROM expenses
+     WHERE shop_id = ? AND expense_date >= ?
+     GROUP BY expense_date
+     ORDER BY date ASC`,
+    [shopId, startDateStr!]
+  );
 
-  const expMap = new Map(expensesByDay.map((e) => [e.date, e.expense]));
-  const revMap = new Map(salesByDay.map((s) => [s.date, s]));
+  const expMap = new Map(expensesByDay.map((e) => [e.date, Number(e.expense)]));
+  const revMap = new Map(
+    salesByDay.map((s) => [s.date, { revenue: Number(s.revenue), transactions: Number(s.transactions) }])
+  );
 
-  const series: Array<{ date: string; label: string; revenue: number; expenses: number; profit: number; transactions: number }> = [];
+  const series: Array<{
+    date: string;
+    label: string;
+    revenue: number;
+    expenses: number;
+    profit: number;
+    transactions: number;
+  }> = [];
   for (let i = days - 1; i >= 0; i--) {
     const d = new Date();
     d.setDate(d.getDate() - i);
@@ -360,28 +412,26 @@ export function getSalesTrends(db: DatabaseSync, shopId: string, days = 14) {
   return series;
 }
 
-export function getMonthlyRevenueAndProfit(db: DatabaseSync, shopId: string) {
-  const salesRows = db
-    .prepare(
-      `SELECT substr(sold_at, 1, 7) as month, COALESCE(SUM(total_amount), 0) as revenue
-       FROM sales WHERE shop_id = ?
-       GROUP BY substr(sold_at, 1, 7)
-       ORDER BY month ASC`
-    )
-    .all(shopId) as Array<{ month: string; revenue: number }>;
+export async function getMonthlyRevenueAndProfit(db: DbClient, shopId: string) {
+  const salesRows = await db.all<{ month: string; revenue: number }>(
+    `SELECT substr(sold_at, 1, 7) as month, COALESCE(SUM(total_amount), 0) as revenue
+     FROM sales WHERE shop_id = ?
+     GROUP BY substr(sold_at, 1, 7)
+     ORDER BY month ASC`,
+    [shopId]
+  );
 
-  const expRows = db
-    .prepare(
-      `SELECT substr(expense_date, 1, 7) as month, COALESCE(SUM(amount), 0) as expenses
-       FROM expenses WHERE shop_id = ?
-       GROUP BY substr(expense_date, 1, 7)
-       ORDER BY month ASC`
-    )
-    .all(shopId) as Array<{ month: string; expenses: number }>;
+  const expRows = await db.all<{ month: string; expenses: number }>(
+    `SELECT substr(expense_date, 1, 7) as month, COALESCE(SUM(amount), 0) as expenses
+     FROM expenses WHERE shop_id = ?
+     GROUP BY substr(expense_date, 1, 7)
+     ORDER BY month ASC`,
+    [shopId]
+  );
 
   const months = new Set([...salesRows.map((r) => r.month), ...expRows.map((r) => r.month)]);
-  const sMap = new Map(salesRows.map((r) => [r.month, r.revenue]));
-  const eMap = new Map(expRows.map((r) => [r.month, r.expenses]));
+  const sMap = new Map(salesRows.map((r) => [r.month, Number(r.revenue)]));
+  const eMap = new Map(expRows.map((r) => [r.month, Number(r.expenses)]));
 
   return Array.from(months)
     .sort()
@@ -397,31 +447,29 @@ export function getMonthlyRevenueAndProfit(db: DatabaseSync, shopId: string) {
     });
 }
 
-export function getRecentInvoices(db: DatabaseSync, shopId: string, limit = 10) {
-  return db
-    .prepare(
-      `SELECT id, invoice_number, customer_name, grand_total, payment_status, payment_method, issued_at
-       FROM invoices WHERE shop_id = ? ORDER BY issued_at DESC LIMIT ?`
-    )
-    .all(shopId, limit);
+export async function getRecentInvoices(db: DbClient, shopId: string, limit = 10) {
+  return db.all(
+    `SELECT id, invoice_number, customer_name, grand_total, payment_status, payment_method, issued_at
+     FROM invoices WHERE shop_id = ? ORDER BY issued_at DESC LIMIT ?`,
+    [shopId, limit]
+  );
 }
 
-export function getOperationsIntelligence(db: DatabaseSync, shopId: string) {
-  const inv = getInventoryStatus(db, shopId);
+export async function getOperationsIntelligence(db: DbClient, shopId: string) {
+  const inv = await getInventoryStatus(db, shopId);
   const lookbackDays = 30;
   const { startIso } = resolveDateBounds({ days: lookbackDays });
 
-  const soldByProd = db
-    .prepare(
-      `SELECT si.product_id, SUM(si.quantity) as sold_qty
-       FROM sale_items si
-       JOIN sales s ON s.id = si.sale_id
-       WHERE s.shop_id = ? AND s.sold_at >= ?
-       GROUP BY si.product_id`
-    )
-    .all(shopId, startIso!) as Array<{ product_id: string; sold_qty: number }>;
+  const soldByProd = await db.all<{ product_id: string; sold_qty: number }>(
+    `SELECT si.product_id, SUM(si.quantity) as sold_qty
+     FROM sale_items si
+     JOIN sales s ON s.id = si.sale_id
+     WHERE s.shop_id = ? AND s.sold_at >= ?
+     GROUP BY si.product_id`,
+    [shopId, startIso!]
+  );
 
-  const soldMap = new Map(soldByProd.map((r) => [r.product_id, r.sold_qty]));
+  const soldMap = new Map(soldByProd.map((r) => [r.product_id, Number(r.sold_qty)]));
 
   const restockRecommendations: Array<Record<string, any>> = [];
   const slowMovingProducts: Array<Record<string, any>> = [];
@@ -433,7 +481,6 @@ export function getOperationsIntelligence(db: DatabaseSync, shopId: string) {
     const daysUntilStockout =
       avgDailyDemand > 0 ? Math.floor(p.quantity / avgDailyDemand) : p.quantity <= 0 ? 0 : 999;
 
-    // Smart Restocking
     if (p.quantity <= p.min_stock_level || (avgDailyDemand > 0 && daysUntilStockout <= 7)) {
       const target14DayQty = Math.ceil(avgDailyDemand * 14);
       const suggestedReorder = Math.max(p.min_stock_level * 2 - p.quantity, target14DayQty - p.quantity, 5);
@@ -459,7 +506,6 @@ export function getOperationsIntelligence(db: DatabaseSync, shopId: string) {
       });
     }
 
-    // Slow-moving products
     if (p.quantity > 0 && sold30d <= 2) {
       slowMovingProducts.push({
         productId: p.id,
@@ -472,7 +518,6 @@ export function getOperationsIntelligence(db: DatabaseSync, shopId: string) {
       });
     }
 
-    // Overstocked products (> 45 days of supply and > 3x min stock)
     if (p.quantity > p.min_stock_level * 3 && (avgDailyDemand === 0 || daysUntilStockout > 45)) {
       overstockedProducts.push({
         productId: p.id,
@@ -490,10 +535,10 @@ export function getOperationsIntelligence(db: DatabaseSync, shopId: string) {
     }
   }
 
-  // Expense Intelligence
-  const allExpenses = db
-    .prepare('SELECT * FROM expenses WHERE shop_id = ? ORDER BY expense_date DESC')
-    .all(shopId) as Array<Record<string, any>>;
+  const allExpenses = await db.all<Record<string, any>>(
+    'SELECT * FROM expenses WHERE shop_id = ? ORDER BY expense_date DESC',
+    [shopId]
+  );
 
   const expenseAnomalies: Array<{
     expenseId: string;
@@ -517,15 +562,16 @@ export function getOperationsIntelligence(db: DatabaseSync, shopId: string) {
   }
 
   for (const exp of allExpenses) {
+    const amt = Number(exp.amount || 0);
     if (!exp.description || String(exp.description).trim().length === 0) {
       expenseAnomalies.push({
         expenseId: exp.id,
         issueType: 'Missing Description',
         severity: 'yellow',
         category: exp.category,
-        amount: exp.amount,
+        amount: amt,
         date: exp.expense_date,
-        message: `Expense of ₹${exp.amount} on ${exp.expense_date} (${exp.category}) has no description.`,
+        message: `Expense of ₹${amt} on ${exp.expense_date} (${exp.category}) has no description.`,
         recommendation: 'Add vendor or purpose notes for GST & audit clarity.',
       });
     }
@@ -535,35 +581,35 @@ export function getOperationsIntelligence(db: DatabaseSync, shopId: string) {
         issueType: 'Missing or Invalid Date',
         severity: 'red',
         category: exp.category,
-        amount: exp.amount,
+        amount: amt,
         date: exp.expense_date || 'N/A',
-        message: `Expense in ${exp.category} (₹${exp.amount}) has a missing or malformed date.`,
+        message: `Expense in ${exp.category} (₹${amt}) has a missing or malformed date.`,
         recommendation: 'Verify the receipt date and update this record.',
       });
     }
-    if (!exp.amount || Number(exp.amount) <= 0) {
+    if (!amt || amt <= 0) {
       expenseAnomalies.push({
         expenseId: exp.id,
         issueType: 'Missing or Zero Amount',
         severity: 'red',
         category: exp.category,
-        amount: exp.amount,
+        amount: amt,
         date: exp.expense_date,
         message: `Expense in ${exp.category} on ${exp.expense_date} has ₹0 or missing amount.`,
         recommendation: 'Enter the exact paid amount or remove the placeholder entry.',
       });
     }
 
-    const fp = `${exp.category}|${Number(exp.amount).toFixed(2)}|${exp.expense_date}`;
+    const fp = `${exp.category}|${amt.toFixed(2)}|${exp.expense_date}`;
     if (seenFingerprints.has(fp)) {
       expenseAnomalies.push({
         expenseId: exp.id,
         issueType: 'Potential Duplicate',
         severity: 'red',
         category: exp.category,
-        amount: exp.amount,
+        amount: amt,
         date: exp.expense_date,
-        message: `Duplicate ₹${exp.amount} ${exp.category} entry detected on ${exp.expense_date}.`,
+        message: `Duplicate ₹${amt} ${exp.category} entry detected on ${exp.expense_date}.`,
         recommendation: 'Check if this bill was entered twice and delete any duplicate.',
       });
     } else {
@@ -573,26 +619,27 @@ export function getOperationsIntelligence(db: DatabaseSync, shopId: string) {
     const stat = categoryStats.get(exp.category);
     if (stat && stat.count >= 2) {
       const avg = stat.sum / stat.count;
-      if (Number(exp.amount) > avg * 1.9 && Number(exp.amount) > 500) {
+      if (amt > avg * 1.9 && amt > 500) {
         expenseAnomalies.push({
           expenseId: exp.id,
           issueType: 'Unusual Spending Spike',
           severity: 'yellow',
           category: exp.category,
-          amount: exp.amount,
+          amount: amt,
           date: exp.expense_date,
-          message: `₹${exp.amount} in ${exp.category} is ${(Number(exp.amount) / avg).toFixed(1)}x the category average (₹${avg.toFixed(0)}).`,
+          message: `₹${amt} in ${exp.category} is ${(amt / avg).toFixed(1)}x the category average (₹${avg.toFixed(0)}).`,
           recommendation: 'Inspect receipt to verify whether this was a one-off bulk charge or billing error.',
         });
       }
     }
   }
 
-  // Business Growth Advisor
-  const salesSummary = getTotalSales(db, shopId, { days: 30 });
-  const profitSummary = getNetProfit(db, shopId, { days: 30 });
-  const credits = getCustomerCredits(db, shopId, true);
-  const topProducts = getTopSellingProducts(db, shopId, 3, 30);
+  const [salesSummary, profitSummary, credits, topProducts] = await Promise.all([
+    getTotalSales(db, shopId, { days: 30 }),
+    getNetProfit(db, shopId, { days: 30 }),
+    getCustomerCredits(db, shopId, true),
+    getTopSellingProducts(db, shopId, 3, 30),
+  ]);
 
   const growthRecommendations: Array<{
     area: string;
@@ -624,7 +671,8 @@ export function getOperationsIntelligence(db: DatabaseSync, shopId: string) {
       supportingData: topDebtor
         ? `Highest pending balance: ${topDebtor.name} owes ₹${Number(topDebtor.pending_udhar).toLocaleString('en-IN')}.`
         : 'Multiple active credit accounts.',
-      recommendedAction: 'Send polite UPI payment link reminders via WhatsApp to top 3 Udhar customers and set a 15-day credit cap.',
+      recommendedAction:
+        'Send polite UPI payment link reminders via WhatsApp to top 3 Udhar customers and set a 15-day credit cap.',
       expectedBenefit: `Estimate: Collecting 50% of pending Udhar frees ~₹${Math.round(credits.totalPendingUdhar * 0.5).toLocaleString('en-IN')} in working capital.`,
     });
   }
@@ -645,7 +693,8 @@ export function getOperationsIntelligence(db: DatabaseSync, shopId: string) {
       area: 'High-Margin Product Promotion',
       problem: 'Profitability can grow faster by spotlighting high-demand items at checkout.',
       supportingData: `Top seller "${topProducts[0].product_name}" generated ₹${Number(topProducts[0].total_revenue).toFixed(0)} across ${topProducts[0].total_quantity_sold} units in 30 days.`,
-      recommendedAction: 'Place top-selling staples at eye-level near billing counter and cross-sell complementary items.',
+      recommendedAction:
+        'Place top-selling staples at eye-level near billing counter and cross-sell complementary items.',
       expectedBenefit: 'Estimate: May increase average bill value by 8–12%.',
     });
   }
@@ -655,7 +704,8 @@ export function getOperationsIntelligence(db: DatabaseSync, shopId: string) {
       area: 'Expense Leakage & Hygiene',
       problem: `${expenseAnomalies.length} expense record issue(s) detected (duplicates, missing notes, or spikes).`,
       supportingData: `Last 30 days revenue ₹${salesSummary.totalRevenue.toFixed(0)} vs expenses ₹${profitSummary.totalExpenses.toFixed(0)}.`,
-      recommendedAction: 'Audit flagged expenses in the Expense Intelligence tab and digitize paper bills via AI Invoice Pilot.',
+      recommendedAction:
+        'Audit flagged expenses in the Expense Intelligence tab and digitize paper bills via AI Invoice Pilot.',
       expectedBenefit: 'Estimate: Eliminating duplicate or unverified expenses can improve net margin by 2–5%.',
     });
   }
@@ -669,14 +719,16 @@ export function getOperationsIntelligence(db: DatabaseSync, shopId: string) {
   };
 }
 
-export function analyzeBusinessPerformance(db: DatabaseSync, shopId: string, days = 30) {
-  const sales = getTotalSales(db, shopId, { days });
-  const expenses = getTotalExpenses(db, shopId, { days });
-  const profit = getNetProfit(db, shopId, { days });
-  const inventory = getInventoryStatus(db, shopId);
-  const credits = getCustomerCredits(db, shopId, true);
-  const topProducts = getTopSellingProducts(db, shopId, 5, days);
-  const lowStock = getLowStockProducts(db, shopId);
+export async function analyzeBusinessPerformance(db: DbClient, shopId: string, days = 30) {
+  const [sales, expenses, profit, inventory, credits, topProducts, lowStock] = await Promise.all([
+    getTotalSales(db, shopId, { days }),
+    getTotalExpenses(db, shopId, { days }),
+    getNetProfit(db, shopId, { days }),
+    getInventoryStatus(db, shopId),
+    getCustomerCredits(db, shopId, true),
+    getTopSellingProducts(db, shopId, 5, days),
+    getLowStockProducts(db, shopId),
+  ]);
 
   return {
     periodDays: days,
@@ -701,22 +753,21 @@ export function analyzeBusinessPerformance(db: DatabaseSync, shopId: string, day
   };
 }
 
-export function getDashboardSummary(db: DatabaseSync, shopId: string, filter?: DateRangeFilter) {
-  const sales = getTotalSales(db, shopId, filter);
-  const expenses = getTotalExpenses(db, shopId, filter);
-  const profit = getNetProfit(db, shopId, filter);
-  const inventory = getInventoryStatus(db, shopId);
-  const credits = getCustomerCredits(db, shopId, true);
-  const topProducts = getTopSellingProducts(db, shopId, 6, filter?.days);
-  const trends = getSalesTrends(db, shopId, filter?.days && filter.days <= 90 ? filter.days : 14);
-  const monthly = getMonthlyRevenueAndProfit(db, shopId);
-  const ops = getOperationsIntelligence(db, shopId);
+export async function getDashboardSummary(db: DbClient, shopId: string, filter?: DateRangeFilter) {
+  const [sales, expenses, profit, inventory, credits, topProducts, trends, monthly, ops, sampleCountRow] =
+    await Promise.all([
+      getTotalSales(db, shopId, filter),
+      getTotalExpenses(db, shopId, filter),
+      getNetProfit(db, shopId, filter),
+      getInventoryStatus(db, shopId),
+      getCustomerCredits(db, shopId, true),
+      getTopSellingProducts(db, shopId, 6, filter?.days),
+      getSalesTrends(db, shopId, filter?.days && filter.days <= 90 ? filter.days : 14),
+      getMonthlyRevenueAndProfit(db, shopId),
+      getOperationsIntelligence(db, shopId),
+      db.get<{ cnt: number }>('SELECT COUNT(*) as cnt FROM products WHERE shop_id = ? AND is_sample = 1', [shopId]),
+    ]);
 
-  const sampleCountRow = db
-    .prepare('SELECT COUNT(*) as cnt FROM products WHERE shop_id = ? AND is_sample = 1')
-    .get(shopId) as { cnt: number };
-
-  // Real data-driven insights for dashboard AI widget
   const aiInsights: Array<{ type: 'success' | 'warning' | 'info'; title: string; detail: string }> = [];
 
   if (topProducts.length > 0) {
@@ -730,9 +781,7 @@ export function getDashboardSummary(db: DatabaseSync, shopId: string, filter?: D
     aiInsights.push({
       type: 'warning',
       title: `${inventory.lowStockCount + inventory.outOfStockCount} Product(s) Need Restocking`,
-      detail:
-        ops.restockRecommendations[0]?.reason ||
-        'Some items are below minimum stock level.',
+      detail: ops.restockRecommendations[0]?.reason || 'Some items are below minimum stock level.',
     });
   }
   if (credits.totalPendingUdhar > 0) {
@@ -751,7 +800,7 @@ export function getDashboardSummary(db: DatabaseSync, shopId: string, filter?: D
   }
 
   return {
-    hasSampleData: sampleCountRow.cnt > 0,
+    hasSampleData: Number(sampleCountRow?.cnt || 0) > 0,
     kpis: {
       totalRevenue: sales.totalRevenue,
       totalExpenses: expenses.totalExpenses,

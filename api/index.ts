@@ -2,13 +2,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { getDb } from '../server/db/sqlite.js';
 import { createApp } from '../server/app.js';
 
-let cachedApp: ReturnType<typeof createApp> | null = null;
+const app = createApp();
 
-export default function handler(req: IncomingMessage, res: ServerResponse) {
-  if (!cachedApp) {
-    getDb();
-    cachedApp = createApp();
-  }
+export default async function handler(req: IncomingMessage, res: ServerResponse) {
+  await getDb();
 
   const parsed = new URL(req.url || '/', 'http://localhost');
   const vpath = parsed.searchParams.get('__vpath');
@@ -22,5 +19,5 @@ export default function handler(req: IncomingMessage, res: ServerResponse) {
     req.url = `/api${req.url.startsWith('/') ? '' : '/'}${req.url}`;
   }
 
-  return cachedApp(req as any, res as any);
+  return app(req as any, res as any);
 }

@@ -166,12 +166,16 @@ export function SettingsPage() {
           <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/70">
             <p className="font-bold text-slate-400 uppercase">Database &amp; Auth</p>
             <p className="text-sm font-extrabold text-[#20202A] mt-1">
-              {integrations?.supabaseConfigured ? 'Supabase PostgreSQL' : 'Local SQLite + JWT'}
+              {integrations?.dbMode === 'postgres'
+                ? 'Cloud PostgreSQL + JWT'
+                : 'Local SQLite + JWT'}
             </p>
             <p className="text-slate-500 mt-1">
-              {integrations?.supabaseConfigured
-                ? 'Supabase keys detected'
-                : 'Running local relational DB (set SUPABASE_* env vars for cloud)'}
+              {integrations?.persistence === 'cloud-postgres'
+                ? 'Persistent cloud PostgreSQL active across all serverless instances'
+                : integrations?.persistence === 'ephemeral-tmp'
+                  ? 'Warning: Vercel /tmp resets on cold starts — set DATABASE_URL or POSTGRES_URL for persistent storage'
+                  : 'Persistent local SQLite storage'}
             </p>
           </div>
 

@@ -3,7 +3,8 @@ import { DatabaseSync } from 'node:sqlite';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { initSchema, setDbForTesting } from '../db/sqlite.js';
+import { setDbForTesting } from '../db/sqlite.js';
+import { getDb } from '../db/client.js';
 import { createApp } from '../app.js';
 import { env } from '../config/env.js';
 import { validateExtractedInvoice } from '../services/ocrService.js';
@@ -38,8 +39,6 @@ async function req(
 
 beforeAll(async () => {
   db = new DatabaseSync(':memory:');
-  db.exec('PRAGMA foreign_keys = ON;');
-  initSchema(db);
   setDbForTesting(db);
 
   const app = createApp();
@@ -300,8 +299,9 @@ describe('VyaparMantra Backend Integration Suite', () => {
   });
 
   it('validates invoice pilot missing fields, math inconsistencies, duplicates, and unverified status', async () => {
+    const dbClient = await getDb();
     // 1. Complete green check
-    const green = validateExtractedInvoice(
+    const green = await validateExtractedInvoice(
       {
         invoice_number: 'SUP-901',
         invoice_date: '2026-12-15',
@@ -313,14 +313,14 @@ describe('VyaparMantra Backend Integration Suite', () => {
         grand_total: 420,
         payment_status: 'Paid',
       },
-      db,
+      dbClient,
       shopIdA
     );
     expect(green.validation_status).toBe('green');
     expect(green.missing_fields.length).toBe(0);
 
     // 2. Missing fields yellow check
-    const yellow = validateExtractedInvoice(
+    const yellow = await validateExtractedInvoice(
       {
         invoice_number: null,
         invoice_date: '2026-12-15',
@@ -332,14 +332,14 @@ describe('VyaparMantra Backend Integration Suite', () => {
         grand_total: 400,
         payment_status: null,
       },
-      db,
+      dbClient,
       shopIdA
     );
     expect(yellow.validation_status).toBe('yellow');
     expect(yellow.missing_fields).toContain('Invoice Number');
 
     // 3. Math inconsistency red check
-    const red = validateExtractedInvoice(
+    const red = await validateExtractedInvoice(
       {
         invoice_number: 'SUP-902',
         invoice_date: '2026-12-15',
@@ -351,7 +351,7 @@ describe('VyaparMantra Backend Integration Suite', () => {
         grand_total: 999, // Wrong total!
         payment_status: 'Paid',
       },
-      db,
+      dbClient,
       shopIdA
     );
     expect(red.validation_status).toBe('red');

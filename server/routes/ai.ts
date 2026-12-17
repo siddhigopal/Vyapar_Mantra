@@ -25,24 +25,33 @@ router.get('/status', (_req, res) => {
   res.json(getIntegrationStatus());
 });
 
-router.get('/history', (req, res) => {
-  const db = getDb();
-  const messages = db
-    .prepare('SELECT id, role, content, tool_calls, created_at FROM chat_messages WHERE shop_id = ? ORDER BY created_at ASC')
-    .all(req.auth!.shopId) as Array<Record<string, any>>;
+router.get('/history', async (req, res, next) => {
+  try {
+    const db = await getDb();
+    const messages = await db.all<Record<string, any>>(
+      'SELECT id, role, content, tool_calls, created_at FROM chat_messages WHERE shop_id = ? ORDER BY created_at ASC',
+      [req.auth!.shopId]
+    );
 
-  res.json({
-    messages: messages.map((m) => ({
-      ...m,
-      toolCalls: m.tool_calls ? JSON.parse(m.tool_calls) : [],
-    })),
-  });
+    res.json({
+      messages: messages.map((m) => ({
+        ...m,
+        toolCalls: m.tool_calls ? JSON.parse(m.tool_calls) : [],
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.delete('/history', (req, res) => {
-  const db = getDb();
-  db.prepare('DELETE FROM chat_messages WHERE shop_id = ?').run(req.auth!.shopId);
-  res.json({ success: true });
+router.delete('/history', async (req, res, next) => {
+  try {
+    const db = await getDb();
+    await db.run('DELETE FROM chat_messages WHERE shop_id = ?', [req.auth!.shopId]);
+    res.json({ success: true });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.post('/chat', aiChatLimiter, async (req, res) => {
@@ -58,7 +67,7 @@ router.post('/chat', aiChatLimiter, async (req, res) => {
   }
 
   const wantsStream = req.query.stream === 'true' || req.headers.accept?.includes('text/event-stream');
-  const db = getDb();
+  const db = await getDb();
   const shopId = req.auth!.shopId;
 
   const status = getIntegrationStatus();
@@ -66,23 +75,24 @@ router.post('/chat', aiChatLimiter, async (req, res) => {
     res.status(503).json({
       code: 'GEMINI_API_KEY_MISSING',
       requiredEnv: ['GEMINI_API_KEY'],
-      error: 'GEMINI_API_KEY is not configured. Please add GEMINI_API_KEY in your server .env file to activate the AI Business Assistant.',
+      error:
+        'GEMINI_API_KEY is not configured. Please add GEMINI_API_KEY in your server environment variables to activate the AI Business Assistant.',
     });
     return;
   }
 
-  const previousMessages = db
-    .prepare('SELECT role, content FROM chat_messages WHERE shop_id = ? ORDER BY created_at ASC LIMIT 20')
-    .all(shopId) as Array<{ role: 'user' | 'assistant'; content: string }>;
+  const previousMessages = await db.all<{ role: 'user' | 'assistant'; content: string }>(
+    'SELECT role, content FROM chat_messages WHERE shop_id = ? ORDER BY created_at ASC LIMIT 20',
+    [shopId]
+  );
 
-  // Persist user message immediately
   const userMsgId = uuidv4();
-  db.prepare('INSERT INTO chat_messages (id, shop_id, role, content) VALUES (?, ?, ?, ?)').run(
+  await db.run('INSERT INTO chat_messages (id, shop_id, role, content) VALUES (?, ?, ?, ?)', [
     userMsgId,
     shopId,
     'user',
-    userMessage
-  );
+    userMessage,
+  ]);
 
   if (wantsStream) {
     res.setHeader('Content-Type', 'text/event-stream');
@@ -109,9 +119,10 @@ router.post('/chat', aiChatLimiter, async (req, res) => {
     });
 
     const assistantMsgId = uuidv4();
-    db.prepare(
-      'INSERT INTO chat_messages (id, shop_id, role, content, tool_calls) VALUES (?, ?, ?, ?, ?)'
-    ).run(assistantMsgId, shopId, 'assistant', result.reply, JSON.stringify(result.toolsUsed));
+    await db.run(
+      'INSERT INTO chat_messages (id, shop_id, role, content, tool_calls) VALUES (?, ?, ?, ?, ?)',
+      [assistantMsgId, shopId, 'assistant', result.reply, JSON.stringify(result.toolsUsed)]
+    );
 
     if (wantsStream) {
       emit({

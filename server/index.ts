@@ -2,7 +2,7 @@ import { env } from './config/env.js';
 import { getDb } from './db/sqlite.js';
 import { createApp } from './app.js';
 
-getDb();
+await getDb();
 const app = createApp();
 
 app.listen(env.PORT, () => {

@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { apiFetch, getStoredToken, setStoredToken, clearStoredToken } from '../lib/api';
+import { useToast } from './ToastContext';
 
 export interface UserProfile {
   id: string;
@@ -19,7 +20,10 @@ export interface ShopProfile {
 }
 
 export interface IntegrationStatus {
-  dbMode: 'local' | 'supabase';
+  runtime?: string;
+  nodeVersion?: string;
+  dbMode: 'local' | 'postgres' | 'supabase';
+  persistence?: 'cloud-postgres' | 'ephemeral-tmp' | 'persistent-disk';
   supabaseConfigured: boolean;
   geminiConfigured: boolean;
   geminiModel: string;
@@ -49,6 +53,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const { showToast } = useToast();
   const [user, setUser] = useState<UserProfile | null>(null);
   const [shop, setShop] = useState<ShopProfile | null>(null);
   const [integrations, setIntegrations] = useState<IntegrationStatus | null>(null);
@@ -79,6 +84,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     refreshMe();
   }, [refreshMe]);
+
+  useEffect(() => {
+    const handleUnauthorized = (ev: Event) => {
+      const msg = (ev as CustomEvent<string>).detail || 'Session expired. Please sign in again.';
+      setUser(null);
+      setShop(null);
+      showToast(msg, 'error');
+    };
+    window.addEventListener('vyaparmantra:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('vyaparmantra:unauthorized', handleUnauthorized);
+  }, [showToast]);
 
   const login = async (email: string, password: string, rememberMe: boolean) => {
     const data = await apiFetch('/api/auth/login', {

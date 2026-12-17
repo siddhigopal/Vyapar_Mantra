@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createWorker } from 'tesseract.js';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbClient } from '../db/client.js';
 
 export interface ExtractedInvoiceItem {
   product_name: string;
@@ -73,12 +73,12 @@ export async function extractTextFromDocument(filePath: string, mimeType: string
   }
 }
 
-export function validateExtractedInvoice(
+export async function validateExtractedInvoice(
   data: ExtractedInvoiceData,
-  db: DatabaseSync,
+  db: DbClient,
   shopId: string,
   excludeDocId?: string
-): InvoiceValidationResult {
+): Promise<InvoiceValidationResult> {
   const missing: string[] = [];
   const inconsistencies: string[] = [];
 
@@ -159,16 +159,18 @@ export function validateExtractedInvoice(
   // Duplicate invoice detection
   if (data.invoice_number && String(data.invoice_number).trim()) {
     const invNum = String(data.invoice_number).trim();
-    const existingInv = db
-      .prepare('SELECT id FROM invoices WHERE shop_id = ? AND LOWER(invoice_number) = LOWER(?)')
-      .get(shopId, invNum);
+    const existingInv = await db.get(
+      'SELECT id FROM invoices WHERE shop_id = ? AND LOWER(invoice_number) = LOWER(?)',
+      [shopId, invNum]
+    );
     if (existingInv) {
       inconsistencies.push(`Duplicate Invoice Number "${invNum}" already exists in your Invoices table.`);
     }
 
-    const existingDocs = db
-      .prepare('SELECT id, extracted_json FROM uploaded_documents WHERE shop_id = ?')
-      .all(shopId) as Array<{ id: string; extracted_json: string | null }>;
+    const existingDocs = await db.all<{ id: string; extracted_json: string | null }>(
+      'SELECT id, extracted_json FROM uploaded_documents WHERE shop_id = ?',
+      [shopId]
+    );
 
     for (const d of existingDocs) {
       if (excludeDocId && d.id === excludeDocId) continue;

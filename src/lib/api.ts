@@ -19,6 +19,13 @@ export function clearStoredToken() {
   sessionStorage.removeItem(TOKEN_KEY);
 }
 
+function notifyUnauthorizedIfAuthenticated(path: string, message: string) {
+  if (!path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/signup')) {
+    clearStoredToken();
+    window.dispatchEvent(new CustomEvent('vyaparmantra:unauthorized', { detail: message }));
+  }
+}
+
 export class ApiError extends Error {
   status: number;
   code?: string;
@@ -67,7 +74,11 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
   }
 
   if (!res.ok) {
-    throw new ApiError(data?.error || `Request failed (${res.status})`, res.status, data);
+    const errMsg = data?.error || `Request failed (${res.status})`;
+    if (res.status === 401) {
+      notifyUnauthorizedIfAuthenticated(path, errMsg);
+    }
+    throw new ApiError(errMsg, res.status, data);
   }
 
   return data as T;
@@ -90,7 +101,11 @@ export async function streamAiChat(
 
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
-    throw new ApiError(errData?.error || 'AI Assistant request failed', res.status, errData);
+    const errMsg = errData?.error || 'AI Assistant request failed';
+    if (res.status === 401) {
+      notifyUnauthorizedIfAuthenticated('/api/ai/chat', errMsg);
+    }
+    throw new ApiError(errMsg, res.status, errData);
   }
 
   const reader = res.body?.getReader();
