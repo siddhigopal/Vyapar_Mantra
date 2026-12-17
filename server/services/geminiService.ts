@@ -243,9 +243,9 @@ CRITICAL RULES:
   const executedToolNames: string[] = [];
   let finalText = '';
 
-  // Tool-calling loop (max 6 rounds) with fast transient 503/high-demand fallback
+  // Tool-calling loop (max 6 rounds) with fast transient 503/timeout fallback
   const modelFallbacks = Array.from(
-    new Set([env.GEMINI_MODEL, 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-flash-latest'])
+    new Set([env.GEMINI_MODEL, 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite'])
   );
 
   for (let round = 0; round < 6; round++) {
@@ -262,6 +262,7 @@ CRITICAL RULES:
             systemInstruction,
             tools: [{ functionDeclarations: SHOP_TOOLS }],
             temperature: 0.2,
+            abortSignal: AbortSignal.timeout(12000),
           },
         });
         lastErr = null;
@@ -272,11 +273,19 @@ CRITICAL RULES:
         }
         lastErr = err;
         const msg = String(err?.message || '').toLowerCase();
-        const isTransient = err?.status === 503 || msg.includes('503') || msg.includes('unavailable') || msg.includes('high demand');
+        const isTransient =
+          err?.name === 'TimeoutError' ||
+          err?.name === 'AbortError' ||
+          err?.status === 503 ||
+          msg.includes('503') ||
+          msg.includes('unavailable') ||
+          msg.includes('high demand') ||
+          msg.includes('timeout') ||
+          msg.includes('aborted');
         if (!isTransient) {
           throw err;
         }
-        await new Promise((r) => setTimeout(r, 400));
+        await new Promise((r) => setTimeout(r, 300));
       }
     }
 
