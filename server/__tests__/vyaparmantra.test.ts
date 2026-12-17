@@ -427,4 +427,52 @@ describe('VyaparMantra Backend Integration Suite', () => {
       env.GEMINI_API_KEY = savedKey;
     }
   });
+
+  it('routes Vercel serverless api/[...path].ts handler for signup, login, and me', async () => {
+    const { default: vercelHandler } = await import('../../api/[...path].js');
+    const vercelServer = http.createServer((req, res) => vercelHandler(req, res));
+    await new Promise<void>((resolve) => vercelServer.listen(0, () => resolve()));
+
+    try {
+      const addr = vercelServer.address() as { port: number };
+      const vBase = `http://127.0.0.1:${addr.port}`;
+
+      const signupRes = await fetch(`${vBase}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fullName: 'Vercel Shop Owner',
+          shopName: 'Vercel Kirana',
+          email: 'vercel-owner@store.in',
+          phone: '9876501111',
+          password: 'password123',
+          confirmPassword: 'password123',
+          shopCategory: 'Kirana / General Store',
+          includeSampleData: true,
+        }),
+      });
+      expect(signupRes.status).toBe(201);
+      const signupJson = (await signupRes.json()) as any;
+      expect(signupJson.token).toBeTruthy();
+
+      const loginRes = await fetch(`${vBase}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'vercel-owner@store.in', password: 'password123' }),
+      });
+      expect(loginRes.status).toBe(200);
+      const loginJson = (await loginRes.json()) as any;
+      expect(loginJson.shop.name).toBe('Vercel Kirana');
+
+      const meRes = await fetch(`${vBase}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${loginJson.token}` },
+      });
+      expect(meRes.status).toBe(200);
+      const meJson = (await meRes.json()) as any;
+      expect(meJson.user.email).toBe('vercel-owner@store.in');
+    } finally {
+      vercelServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => vercelServer.close(() => resolve()));
+    }
+  });
 });

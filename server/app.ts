@@ -18,6 +18,7 @@ import invoicePilotRoutes from './routes/invoicePilot.js';
 
 export function createApp() {
   const app = express();
+  app.set('trust proxy', 1);
 
   app.use(
     helmet({
@@ -27,7 +28,7 @@ export function createApp() {
   );
   app.use(
     cors({
-      origin: env.CORS_ORIGIN ? env.CORS_ORIGIN.split(',') : true,
+      origin: env.CORS_ORIGIN ? env.CORS_ORIGIN.split(',').map((s) => s.trim()) : true,
       credentials: true,
     })
   );
@@ -50,13 +51,20 @@ export function createApp() {
   app.use('/api/ai', aiRoutes);
   app.use('/api/invoice-pilot', invoicePilotRoutes);
 
-  // Serve built frontend in production
-  const distDir = path.resolve(process.cwd(), 'dist');
-  if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
-    app.get(/^(?!\/api).*/, (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
+  // Clean JSON 404 for unknown API routes
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // Serve built frontend when running standalone Node server (Vercel CDN serves dist/ separately)
+  if (!process.env.VERCEL) {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    if (fs.existsSync(distDir)) {
+      app.use(express.static(distDir));
+      app.get(/^(?!\/api).*/, (_req, res) => {
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    }
   }
 
   // Global error handler

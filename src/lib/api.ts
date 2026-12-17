@@ -54,7 +54,16 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
 
   let data: any = null;
   if (contentType.includes('application/json')) {
-    data = await res.json();
+    data = await res.json().catch(() => null);
+  } else if (!res.ok) {
+    const rawText = await res.text().catch(() => '');
+    const hint =
+      res.status === 405
+        ? 'API route not reachable (HTTP 405). Ensure backend serverless routing is configured.'
+        : rawText && !rawText.trim().startsWith('<')
+          ? rawText.trim().slice(0, 180)
+          : `Request failed (${res.status})`;
+    throw new ApiError(hint, res.status, { rawText: rawText.slice(0, 200) });
   }
 
   if (!res.ok) {

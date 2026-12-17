@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { createWorker } from 'tesseract.js';
 import type { DatabaseSync } from 'node:sqlite';
 
@@ -43,7 +44,7 @@ export async function extractTextFromDocument(filePath: string, mimeType: string
 
   // Image OCR via Tesseract.js using local offline traineddata when available
   const localLangPath = path.resolve(process.cwd(), 'node_modules/@tesseract.js-data/eng/4.0.0');
-  const cacheDir = path.resolve(process.cwd(), 'data/tesscache');
+  const cacheDir = path.join(os.tmpdir(), 'vyaparmantra-tesscache');
   if (!fs.existsSync(cacheDir)) fs.mkdirSync(cacheDir, { recursive: true });
 
   const workerOptions: Record<string, any> = {
